@@ -13,6 +13,7 @@ In another terminal:
 
 ```powershell
 cd frontend
+npm ci
 npm run dev
 ```
 

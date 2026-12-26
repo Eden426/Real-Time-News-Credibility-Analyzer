@@ -14,7 +14,7 @@ Then run Vite dev server:
 
 ```powershell
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
