@@ -4,7 +4,7 @@ import VerificationGuide from './components/VerificationGuide.jsx'
 import ResultPanel from './components/ResultPanel.jsx'
 import { formatPercent } from './components/SignalGauge.jsx'
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || ''
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
 
 const TABS = [
   { id: 'url', label: 'Article Link', hint: 'Fetch & scan any news URL' },
@@ -66,19 +66,31 @@ export default function App() {
 
   useEffect(() => {
     let active = true
+    let controller
+    let checking = false
     async function checkHealth() {
+      if (checking) return
+      checking = true
+      controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 5000)
       try {
-        const resp = await fetch(`${API_BASE}/api/health`)
+        const resp = await fetch(`${API_BASE}/api/health`, { signal: controller.signal })
         if (!resp.ok) throw new Error('not ready')
         const data = await resp.json()
         if (active) setHealth({ status: 'ready', version: data.model_version || 'bert-fake-news-v1' })
       } catch {
         if (active) setHealth({ status: 'offline', version: '' })
+      } finally {
+        clearTimeout(timer)
+        checking = false
       }
     }
     checkHealth()
+    const interval = setInterval(checkHealth, 15000)
     return () => {
       active = false
+      clearInterval(interval)
+      controller?.abort()
       requestRef.current?.abort()
     }
   }, [])
@@ -122,7 +134,8 @@ export default function App() {
     setPayload(null)
     setSubmittedText(value)
     setActiveScanId(scanId)
-    setLastRequest({ kind: 'text', value, mode: selectedMode, displayTitle })
+    const request = { kind: 'text', value, mode: selectedMode, displayTitle, sourceKind, scanId }
+    setLastRequest(request)
     scrollToResultOnNarrow()
 
     let timedOut = false
@@ -161,6 +174,7 @@ export default function App() {
         title: displayTitle || value.slice(0, 96),
         submittedText: value,
         payload: wrapped,
+        request,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       })
     } catch (err) {
@@ -197,7 +211,8 @@ export default function App() {
     setPayload(null)
     setSubmittedText(cleaned)
     setActiveScanId(scanId)
-    setLastRequest({ kind: 'url', value: cleaned, mode: selectedMode })
+    const request = { kind: 'url', value: cleaned, mode: selectedMode, sourceKind, scanId }
+    setLastRequest(request)
     scrollToResultOnNarrow()
 
     let timedOut = false
@@ -235,6 +250,7 @@ export default function App() {
         domain: data.article?.domain || '',
         submittedText: data.analyzed_text || cleaned,
         payload: data,
+        request,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       })
     } catch (err) {
@@ -283,11 +299,11 @@ export default function App() {
   function handleRetry() {
     if (!lastRequest) return
     if (lastRequest.kind === 'url') {
-      runUrlAnalysis(lastRequest.value, { selectedMode: lastRequest.mode })
+      runUrlAnalysis(lastRequest.value, { ...lastRequest, selectedMode: lastRequest.mode })
     } else {
       runTextAnalysis(lastRequest.value, {
+        ...lastRequest,
         selectedMode: lastRequest.mode,
-        displayTitle: lastRequest.displayTitle,
       })
     }
   }
@@ -296,11 +312,11 @@ export default function App() {
     setMode(nextMode)
     if (!lastRequest) return
     if (lastRequest.kind === 'url') {
-      runUrlAnalysis(lastRequest.value, { selectedMode: nextMode })
+      runUrlAnalysis(lastRequest.value, { ...lastRequest, selectedMode: nextMode })
     } else {
       runTextAnalysis(lastRequest.value, {
+        ...lastRequest,
         selectedMode: nextMode,
-        displayTitle: lastRequest.displayTitle,
       })
     }
   }
@@ -335,6 +351,9 @@ export default function App() {
               onClick={(e) => {
                 e.preventDefault()
                 requestRef.current?.abort()
+                requestRef.current = null
+                setActiveScanId(null)
+                setLastRequest(null)
                 setState('idle')
                 setPayload(null)
                 setError('')
@@ -392,6 +411,7 @@ export default function App() {
                   type="button"
                   role="tab"
                   id={`tab-${tab.id}`}
+                  aria-controls={`panel-${tab.id}`}
                   aria-selected={activeTab === tab.id}
                   tabIndex={activeTab === tab.id ? 0 : -1}
                   className="studio-tab"
@@ -442,7 +462,7 @@ export default function App() {
             </fieldset>
 
             {/* Panel 1: Article URL */}
-            <div role="tabpanel" aria-labelledby="tab-url" hidden={activeTab !== 'url'} className="tab-panel">
+            <div id="panel-url" role="tabpanel" aria-labelledby="tab-url" hidden={activeTab !== 'url'} className="tab-panel">
               <div className="tab-panel-inner">
                 <form
                   className="studio-form"
@@ -473,7 +493,7 @@ export default function App() {
                     </button>
                   </div>
                   <p className="field-help">
-                    Paste a public article URL. We?ll extract the story and analyze its writing patterns.
+                    Paste a public article URL. We’ll extract the story and analyze its writing patterns.
                   </p>
 
                   {validation && activeTab === 'url' && (
@@ -519,7 +539,7 @@ export default function App() {
             </div>
 
             {/* Panel 2: Browse Live News */}
-            <div role="tabpanel" aria-labelledby="tab-browse" hidden={activeTab !== 'browse'} className="tab-panel">
+            <div id="panel-browse" role="tabpanel" aria-labelledby="tab-browse" hidden={activeTab !== 'browse'} className="tab-panel">
               <div className="tab-panel-inner">
                 <BrowseNews
                   apiBase={API_BASE}
@@ -532,7 +552,7 @@ export default function App() {
                   onScanText={(combined, storyId, title) => {
                     setTextInput(combined)
                     runTextAnalysis(combined, {
-                      selectedMode: mode,
+                      selectedMode: 'standard',
                       scanId: storyId,
                       sourceKind: 'browse',
                       displayTitle: title,
@@ -543,7 +563,7 @@ export default function App() {
             </div>
 
             {/* Panel 3: Paste Text */}
-            <div role="tabpanel" aria-labelledby="tab-text" hidden={activeTab !== 'text'} className="tab-panel">
+            <div id="panel-text" role="tabpanel" aria-labelledby="tab-text" hidden={activeTab !== 'text'} className="tab-panel">
               <div className="tab-panel-inner">
                 <form
                   className="studio-form"
@@ -673,6 +693,11 @@ export default function App() {
                     type="button"
                     className="history-card"
                     onClick={() => {
+                      requestRef.current?.abort()
+                      requestRef.current = null
+                      setActiveScanId(null)
+                      setLastRequest(item.request)
+                      setMode(item.request.mode)
                       setPayload(item.payload)
                       setSubmittedText(item.submittedText)
                       setState('success')

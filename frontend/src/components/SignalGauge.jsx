@@ -4,16 +4,15 @@ export function formatPercent(value) {
   return `${scaled.toFixed(digits)}%`
 }
 
-export default function SignalGauge({ realScore, fakeScore, label, confidenceBand, scoreView }) {
+export default function SignalGauge({ realScore, fakeScore, label, isUncertain, scoreView }) {
   // Position from 0 (100% REAL, left) to 1 (100% FAKE, right)
   const fakeRatio = Math.max(0, Math.min(1, Number(fakeScore) || 0))
   const angleDeg = -90 + fakeRatio * 180
-  const isUncertain = confidenceBand === 'uncertain' || Math.abs(realScore - fakeScore) < 0.18
   const accent = isUncertain ? '#b87616' : label === 'FAKE' ? '#c2482c' : '#1f7a53'
   const dominantScore = Math.max(realScore, fakeScore)
 
   return (
-    <div className="gauge-wrap" role="img" aria-label={`Signal gauge: ${label} at ${formatPercent(dominantScore)} (temperature-adjusted model score)`}>
+    <div className="gauge-wrap" role="img" aria-label={`Signal gauge: ${label} at ${formatPercent(dominantScore)} (${scoreView === 'raw' ? 'raw' : 'temperature-adjusted'} model score)`}>
       <svg viewBox="0 0 260 146" className="gauge-svg" aria-hidden="true">
         <defs>
           <linearGradient id="signal-spectrum" x1="0%" y1="0%" x2="100%" y2="0%">
