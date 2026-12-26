@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 const CATEGORIES = [
   { id: 'top', label: 'Top Stories' },
@@ -28,10 +28,16 @@ export default function BrowseNews({ apiBase, onScanUrl, onScanText, isBusy, act
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [refreshTick, setRefreshTick] = useState(0)
+  const lastRefreshTick = useRef(0)
 
   useEffect(() => {
     const controller = new AbortController()
     let active = true
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, 20000)
 
     async function load() {
       setLoading(true)
@@ -39,7 +45,8 @@ export default function BrowseNews({ apiBase, onScanUrl, onScanText, isBusy, act
       try {
         const params = new URLSearchParams({ category })
         if (submittedQuery) params.set('q', submittedQuery)
-        if (refreshTick > 0) params.set('refresh', 'true')
+        if (refreshTick !== lastRefreshTick.current) params.set('refresh', 'true')
+        lastRefreshTick.current = refreshTick
         const resp = await fetch(`${apiBase}/api/news?${params.toString()}`, {
           signal: controller.signal,
         })
@@ -49,10 +56,11 @@ export default function BrowseNews({ apiBase, onScanUrl, onScanText, isBusy, act
         const data = await resp.json()
         if (active) setFeed(data)
       } catch (err) {
-        if (err.name !== 'AbortError' && active) {
-          setError(err.message || 'Unable to load news feed.')
+        if (active && (timedOut || err.name !== 'AbortError')) {
+          setError(timedOut ? 'The news desk timed out. Refresh to try again.' : err.message || 'Unable to load news feed.')
         }
       } finally {
+        clearTimeout(timer)
         if (active) setLoading(false)
       }
     }
@@ -60,6 +68,7 @@ export default function BrowseNews({ apiBase, onScanUrl, onScanText, isBusy, act
     load()
     return () => {
       active = false
+      clearTimeout(timer)
       controller.abort()
     }
   }, [apiBase, category, submittedQuery, refreshTick])
@@ -81,7 +90,6 @@ export default function BrowseNews({ apiBase, onScanUrl, onScanText, isBusy, act
               aria-pressed={category === cat.id}
               onClick={() => {
                 setCategory(cat.id)
-                setRefreshTick(0)
               }}
             >
               {cat.label}
@@ -96,6 +104,7 @@ export default function BrowseNews({ apiBase, onScanUrl, onScanText, isBusy, act
           <input
             id="news-filter"
             type="search"
+            maxLength={120}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value)
@@ -118,12 +127,12 @@ export default function BrowseNews({ apiBase, onScanUrl, onScanText, isBusy, act
         </form>
       </div>
 
-      {feed && (
+      {!loading && !error && feed && (
         <div className="feed-meta-bar">
           <span className={`feed-mode-badge ${feed.source_mode === 'live' ? 'is-live' : 'is-offline'}`}>
             <span className="dot" aria-hidden="true" />
             {feed.source_mode === 'live'
-              ? `Live RSS · ${feed.sources?.join(', ')}`
+              ? `${feed.cached ? 'Cached RSS' : 'Live RSS'} · ${feed.sources?.join(', ')}`
               : 'Offline Sample Library (no live internet reach)'}
           </span>
           <span className="feed-count">

@@ -6,8 +6,8 @@
 
 - Analyze pasted headlines or article text with Quick Scan (128 tokens) or Deep Scan (up to six overlapping windows).
 - Scan public article URLs and compare headline and article scores.
-- Browse live RSS news by category and search, with an offline sample fallback.
-- Inspect class scores, text coverage, section-level results, and model limitations.
+- Browse RSS news by category and search, with clear live, cached, and offline sample status.
+- Inspect raw and temperature-adjusted class scores, token coverage, section-level results, and model limitations.
 
 ## Run locally
 

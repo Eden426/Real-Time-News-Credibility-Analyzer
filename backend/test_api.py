@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -7,6 +8,8 @@ from backend.main import app
 from backend.news_fetcher import (
     ArticleFetchError,
     extract_article_from_html,
+    fetch_article_from_url,
+    fetch_news_feed,
     validate_public_url,
 )
 
@@ -75,11 +78,72 @@ def test_ssrf_url_blocking(client):
         "http://192.168.1.1/admin",
         "http://10.0.0.1/internal",
         "ftp://example.com/news",
+        "https://example.com:invalid/news",
+        "https://[::1]/news",
+        "https://example.com\\@127.0.0.1/news",
     ]:
         with pytest.raises(ArticleFetchError):
             validate_public_url(bad_url, resolve_dns=False)
         resp = client.post("/api/analyze-url", json={"url": bad_url})
         assert resp.status_code == 422
+
+
+def test_article_fetch_pins_address_and_checks_redirects():
+    responses = []
+
+    def transport(request):
+        responses.append(request)
+        return httpx.Response(302, headers={"location": "https://private.example/news"})
+
+    real_client = httpx.Client
+    with (
+        patch("backend.news_fetcher.httpx.Client", side_effect=lambda **kwargs: real_client(transport=httpx.MockTransport(transport), **kwargs)),
+        patch("backend.news_fetcher.socket.getaddrinfo", side_effect=[[(None, None, None, None, ("93.184.216.34", 443))], [(None, None, None, None, ("127.0.0.1", 443))]]),
+        pytest.raises(ArticleFetchError) as error,
+    ):
+        fetch_article_from_url("https://public.example/news")
+
+    assert error.value.status_code == 422
+    assert len(responses) == 1
+    assert responses[0].url.host == "93.184.216.34"
+    assert responses[0].headers["Host"] == "public.example"
+    assert responses[0].extensions["sni_hostname"] == "public.example"
+
+
+def test_feed_cache_distinguishes_cached_and_fresh_results():
+    story = {"title": "Example headline", "summary": "Example summary", "source": "Sample", "published_at": ""}
+    with patch("backend.news_fetcher._FEED_CACHE", {}), patch("backend.news_fetcher._fetch_single_rss", return_value=[story]) as fetch:
+        fresh = fetch_news_feed("top")
+        cached = fetch_news_feed("top", query="headline")
+        refreshed = fetch_news_feed("top", force_refresh=True)
+    assert fresh["cached"] is False
+    assert cached["cached"] is True
+    assert cached["total"] == 1
+    assert refreshed["cached"] is False
+    assert fetch.call_count == 8
+
+
+def test_article_download_rejects_oversized_response():
+    real_client = httpx.Client
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=b"x" * 100))
+    with (
+        patch("backend.news_fetcher.MAX_RESPONSE_BYTES", 50),
+        patch("backend.news_fetcher._resolve_public_ips", return_value=["93.184.216.34"]),
+        patch("backend.news_fetcher.httpx.Client", side_effect=lambda **kwargs: real_client(transport=transport, **kwargs)),
+        pytest.raises(ArticleFetchError) as error,
+    ):
+        fetch_article_from_url("https://public.example/news")
+    assert error.value.status_code == 422
+    assert "size limit" in str(error.value)
+
+
+def test_article_extraction_discloses_truncation():
+    article = extract_article_from_html(
+        "<h1>Regional rail expansion</h1><article><p>" + "Regional rail expansion details. " * 400 + "</p></article>",
+        "https://public.example/news",
+    )
+    assert article["extraction_truncated"] is True
+    assert len(article["analysis_text"]) == 10000
 
 
 def test_html_article_extraction():

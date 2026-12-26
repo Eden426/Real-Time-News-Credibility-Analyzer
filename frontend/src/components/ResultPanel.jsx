@@ -41,13 +41,14 @@ export default function ResultPanel({
   onEditInTextLab,
   onRerunMode,
 }) {
-  const scoreView = 'calibrated'
+  const [scoreView, setScoreView] = useState('calibrated')
   const [copied, setCopied] = useState('')
   const [showRawText, setShowRawText] = useState(false)
 
   useEffect(() => {
     setCopied('')
     setShowRawText(false)
+    setScoreView('calibrated')
   }, [payload])
 
   const prediction = payload?.prediction
@@ -63,8 +64,8 @@ export default function ResultPanel({
 
   const realScore = activeScores?.REAL ?? 0.5
   const fakeScore = activeScores?.FAKE ?? 0.5
-  const isUncertain =
-    prediction && (prediction.confidence_band === 'uncertain' || Math.abs(realScore - fakeScore) < 0.18)
+  const adjustedScores = prediction?.calibrated_scores || prediction?.scores
+  const isUncertain = prediction && (prediction.confidence_band === 'uncertain' || Math.abs(adjustedScores.REAL - adjustedScores.FAKE) < 0.18)
   const verdictTone = !prediction
     ? 'idle'
     : isUncertain
@@ -81,8 +82,9 @@ export default function ResultPanel({
     const lines = [
       `Signal Check Report`,
       `Predicted class: ${prediction.label} (${BAND_LABELS[prediction.confidence_band] || prediction.confidence_band})`,
-      `Temperature-adjusted writing-pattern scores: REAL ${formatPercent(realScore)} | FAKE ${formatPercent(fakeScore)}`,
+      `${scoreView === 'calibrated' ? 'Temperature-adjusted' : 'Raw'} writing-pattern scores: REAL ${formatPercent(realScore)} | FAKE ${formatPercent(fakeScore)}`,
       `Scan: ${prediction.analysis_mode === 'deep' ? 'Deep scan' : 'Quick scan'}`,
+      `Coverage: ${prediction.analyzed_token_count} of ${prediction.input_token_count} tokens`,
       article?.final_url ? `Source URL: ${article.final_url}` : null,
       `Excerpt: ${querySeed.slice(0, 240)}`,
       `Note: This automated prediction reflects writing patterns, not verified facts.`,
@@ -170,12 +172,16 @@ export default function ResultPanel({
                 realScore={realScore}
                 fakeScore={fakeScore}
                 label={prediction.label}
-                confidenceBand={prediction.confidence_band}
+                isUncertain={isUncertain}
                 scoreView={scoreView}
               />
             </div>
 
             {/* Dual score bars */}
+            <div className="score-toggle" role="group" aria-label="Score display">
+              <button type="button" className={scoreView === 'calibrated' ? 'is-active' : ''} aria-pressed={scoreView === 'calibrated'} onClick={() => setScoreView('calibrated')}>Adjusted</button>
+              <button type="button" className={scoreView === 'raw' ? 'is-active' : ''} aria-pressed={scoreView === 'raw'} onClick={() => setScoreView('raw')}>Raw</button>
+            </div>
             <div className="score-bars">
               {['REAL', 'FAKE'].map((lbl) => {
                 const val = activeScores[lbl]
@@ -190,7 +196,7 @@ export default function ResultPanel({
                     <div className="bar-track" aria-hidden="true">
                       <div
                         className={`bar-fill fill-${lbl.toLowerCase()}`}
-                        style={{ width: `${Math.max(1.5, val * 100)}%` }}
+                        style={{ width: `${val * 100}%` }}
                       />
                     </div>
                   </div>
@@ -199,6 +205,9 @@ export default function ResultPanel({
             </div>
             <p className="cue-disclaimer">
               Scores are softened with a fixed temperature adjustment because the final training epoch showed increased validation loss. This adjustment has not been established as reliable probability calibration; scores describe this model’s output, not the chance a claim is true.
+            </p>
+            <p className="cue-disclaimer">
+              Token coverage: {prediction.analyzed_token_count} of {prediction.input_token_count} ({formatPercent(prediction.analyzed_token_count / Math.max(1, prediction.input_token_count))}){prediction.truncated ? ' · Remaining tokens were not scored.' : ' · All submitted tokens covered.'}
             </p>
 
             {/* Cautions / Blind-spot notices */}
@@ -242,6 +251,7 @@ export default function ResultPanel({
                     {article.description && <p>{article.description}</p>}
                   </div>
                 </div>
+                {article.extraction_truncated && <p className="cue-disclaimer">The extraction reached its text limit. Additional article text may be missing.</p>}
                 {sourceChecks.length > 0 && (
                   <div className="source-checks">
                     {sourceChecks.map((chk) => (
@@ -259,7 +269,7 @@ export default function ResultPanel({
             {headlinePrediction && (
               <div className="compare-box">
                 <div className="box-header">
-                  <h4>Headline vs. Full Article</h4>
+                  <h4>Headline vs. Extracted Article</h4>
                   {headlinePrediction.label !== prediction.label && (
                     <span className="divergence-pill">Divergent signals</span>
                   )}
@@ -281,7 +291,7 @@ export default function ResultPanel({
                     </div>
                   </div>
                   <div className="compare-cell">
-                    <span className="cell-kicker">Full article ({prediction.chunks_analyzed} sect.)</span>
+                    <span className="cell-kicker">Extracted article ({prediction.chunks_analyzed} sect.)</span>
                     <div className="cell-val">
                       <span className={`mini-verdict v-${prediction.label.toLowerCase()}`}>
                         {prediction.label}
@@ -394,7 +404,7 @@ export default function ResultPanel({
                 onClick={() => setShowRawText((v) => !v)}
                 aria-expanded={showRawText}
               >
-                {showRawText ? 'Hide analyzed text ▴' : 'View analyzed text ▾'}
+                {showRawText ? 'Hide submitted text ▴' : 'View submitted text ▾'}
               </button>
               {showRawText && <p className="analyzed-text-body">{submittedText}</p>}
             </div>

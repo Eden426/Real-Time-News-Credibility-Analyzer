@@ -1,6 +1,6 @@
 # Signal Check product and delivery plan
 
-Based on the local source inspected on December 22, 2026. Remote reconciliation targets `https://github.com/Eden426/Real-Time-News-Credibility-Analyzer.git`; GitHub access is currently unavailable in this environment.
+Updated December 26, 2026. The project is reconciled with GitHub and published on `feature/real-time-credibility-analyzer` in `https://github.com/Eden426/Real-Time-News-Credibility-Analyzer.git`.
 
 ## What the app should do
 
@@ -17,18 +17,18 @@ Help readers inspect how a trained English-language news classifier scores text,
 
 React/Vite frontend and FastAPI backend already contain the three input flows, model inference, section scores, RSS fetching, article extraction, and session history. Local model weights and tokenizer files are present. The original build brief describes an earlier, smaller MVP; the backend and frontend READMEs describe the expanded implementation.
 
-Existing test source covers real-model smoke predictions, input validation, truncation, multi-window analysis, article extraction, and URL restrictions. Tests were inspected, not executed for this planning task. The existing design QA document records browser verification as blocked; it does not establish that the current UI passes visual QA.
+All 21 backend tests, the backend lint check, and the frontend production build have passed locally. A live HTTPS fetch from `example.com` also confirmed that the validated-address connection preserves TLS identity. The gap review restored score selection and token coverage, fixed history reruns and news quick scans, added health and feed timeouts, distinguished cached news, disclosed extraction limits, and strengthened URL and download validation. Regression tests cover malformed URLs, validated-address connections, redirect blocking, RSS cache metadata, and response and extraction limits. The existing design QA document records browser verification as blocked; rendered desktop and mobile interactions still need verification.
 
 ## Delivery order
 
-### 1. Reconcile with the remote
+### 1. Reconcile with the remote — complete
 
 - Obtain the repository URL and determine its default branch and history.
 - Fetch into an isolated checkout within the workspace and compare it with these local files before integrating changes.
 - Preserve local work and resolve differences explicitly; avoid overwriting either version blindly.
 - Check model artifact handling before any push: the local weight file is approximately 438 MB, so review the remote's artifact or Git LFS convention.
 
-Done when the target branch and local differences are known and the workspace incorporates remote changes without losing local work. This task does not require publishing local changes.
+The local and remote histories have been combined on the feature branch, and the 438 MB model has been uploaded with Git LFS.
 
 ### 2. Establish a working baseline
 

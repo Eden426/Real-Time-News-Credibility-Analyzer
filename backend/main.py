@@ -112,7 +112,7 @@ def _build_cautions(
     if calibrated_margin < 0.24:
         cautions.append({
             "kind": "close_scores",
-            "title": "Calibrated scores are close",
+            "title": "Temperature-adjusted scores are close",
             "detail": "After temperature scaling for Epoch-3 overconfidence, the margin between REAL and FAKE is narrow. Treat this prediction with extra caution.",
         })
 
@@ -503,7 +503,7 @@ def analyze_url(payload: UrlAnalysisInput, request: Request):
         {"label": "HTTPS connection", "passed": bool(article["https"]), "detail": "Encrypted transport" if article["https"] else "Unencrypted HTTP"},
         {"label": "Author byline found", "passed": bool(article["author"]), "detail": article["author"] or "Not listed in page metadata"},
         {"label": "Publish date found", "passed": bool(article["published_at"]), "detail": article["published_at"] or "No structured timestamp"},
-        {"label": "Full body extracted", "passed": article["extraction_quality"] == "full", "detail": f"{article['word_count']} words extracted ({article['extraction_quality'].replace('_', ' ')})"},
+        {"label": "Substantial article text extracted", "passed": article["extraction_quality"] == "full" and not article.get("extraction_truncated", False), "detail": f"{article['word_count']} words extracted ({article['extraction_quality'].replace('_', ' ')})"},
     ]
 
     return {
@@ -521,6 +521,7 @@ def analyze_url(payload: UrlAnalysisInput, request: Request):
             "body_preview": article["body_preview"],
             "word_count": article["word_count"],
             "extraction_quality": article["extraction_quality"],
+            "extraction_truncated": article.get("extraction_truncated", False),
         },
         "source_checks": source_checks,
         "prediction": prediction,

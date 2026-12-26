@@ -161,17 +161,25 @@ def validate_public_url(raw_url: str, *, resolve_dns: bool = True) -> str:
     url = raw_url.strip()
     if not url:
         raise ArticleFetchError("Enter a news article URL to analyze.", 422)
+    if re.search(r"[\s\\\x00-\x1f\x7f]", url):
+        raise ArticleFetchError("Enter a valid public website link without spaces or control characters.", 422)
+    if re.match(r"^[a-z][a-z0-9+.-]*://", url, re.IGNORECASE) and not re.match(r"^https?://", url, re.IGNORECASE):
+        raise ArticleFetchError("Only http:// and https:// article links are supported.", 422)
     if not re.match(r"^https?://", url, re.IGNORECASE):
         url = f"https://{url}"
 
-    parsed = urlparse(url)
+    try:
+        parsed = httpx.URL(url)
+        port = parsed.port
+    except (httpx.InvalidURL, ValueError) as exc:
+        raise ArticleFetchError("Enter a valid public website link.", 422) from exc
     if parsed.scheme.lower() not in ("http", "https"):
         raise ArticleFetchError("Only http:// and https:// article links are supported.", 422)
     if parsed.username or parsed.password:
         raise ArticleFetchError("Links containing embedded credentials are not allowed.", 422)
 
-    host = (parsed.hostname or "").strip().lower()
-    if not host or "." not in host:
+    host = parsed.raw_host.decode("ascii").lower().rstrip(".")
+    if not host or ("." not in host and ":" not in host):
         raise ArticleFetchError("Enter a valid public website link (for example, https://www.bbc.com/...).", 422)
     if host in ("localhost", "0.0.0.0") or host.endswith((".local", ".internal", ".localhost")):
         raise ArticleFetchError("Local or private network addresses cannot be fetched.", 422)
@@ -184,21 +192,25 @@ def validate_public_url(raw_url: str, *, resolve_dns: bool = True) -> str:
     except ValueError:
         pass
 
+    if port is not None and not 1 <= port <= 65535:
+        raise ArticleFetchError("Enter a valid website port.", 422)
     if resolve_dns:
-        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
-        try:
-            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        except socket.gaierror as exc:
-            raise ArticleFetchError(
-                f"Could not resolve domain '{host}'. Check the link or your internet connection.",
-                502,
-            ) from exc
+        _resolve_public_ips(parsed)
 
-        ips = {info[4][0] for info in infos if info and info[4]}
-        if not ips or not all(_is_public_ip(ip) for ip in ips):
-            raise ArticleFetchError("This link resolves to a private or restricted network address.", 422)
+    return str(parsed)
 
-    return url
+
+def _resolve_public_ips(url: httpx.URL) -> list[str]:
+    host = url.raw_host.decode("ascii")
+    port = url.port or (443 if url.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ArticleFetchError(f"Could not resolve domain '{host}'. Check the link or your internet connection.", 502) from exc
+    ips = list(dict.fromkeys(info[4][0] for info in infos if info and info[4]))
+    if not ips or not all(_is_public_ip(ip) for ip in ips):
+        raise ArticleFetchError("This link resolves to a private or restricted network address.", 422)
+    return sorted(ips, key=lambda ip: ipaddress.ip_address(ip).version)
 
 
 def _clean_whitespace(text: str) -> str:
@@ -208,8 +220,11 @@ def _clean_whitespace(text: str) -> str:
 def _safe_http_url(candidate: str | None, base_url: str) -> str:
     if not candidate:
         return ""
-    resolved = urljoin(base_url, candidate.strip())
-    parsed = urlparse(resolved)
+    try:
+        resolved = urljoin(base_url, candidate.strip())
+        parsed = urlparse(resolved)
+    except ValueError:
+        return ""
     if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
         return resolved
     return ""
@@ -237,7 +252,7 @@ def _parse_json_ld(soup: BeautifulSoup) -> dict[str, Any]:
 
         for item in candidates:
             item_type = item.get("@type", "")
-            type_str = " ".join(item_type) if isinstance(item_type, list) else str(item_type)
+            type_str = " ".join(str(value) for value in item_type) if isinstance(item_type, list) else str(item_type)
             if any(k in type_str.lower() for k in ("article", "news", "report", "blog", "webpage")):
                 if not result.get("title") and isinstance(item.get("headline"), str):
                     result["title"] = _clean_whitespace(item["headline"])
@@ -257,7 +272,7 @@ def _parse_json_ld(soup: BeautifulSoup) -> dict[str, Any]:
                         names = [
                             _clean_whitespace(a["name"] if isinstance(a, dict) else str(a))
                             for a in author
-                            if (isinstance(a, dict) and a.get("name")) or isinstance(a, str)
+                            if (isinstance(a, dict) and isinstance(a.get("name"), str)) or isinstance(a, str)
                         ]
                         if names:
                             result["author"] = ", ".join(names[:3])
@@ -338,6 +353,7 @@ def extract_article_from_html(html: str, url: str) -> dict[str, Any]:
     container = soup.find("article") or soup.find(attrs={"role": "main"}) or soup.find("main") or soup.body or soup
     paragraphs: list[str] = []
     seen: set[str] = set()
+    extraction_truncated = False
     for p in container.find_all("p"):
         text = _clean_whitespace(p.get_text(" ", strip=True))
         if len(text) < 35:
@@ -349,10 +365,12 @@ def extract_article_from_html(html: str, url: str) -> dict[str, Any]:
             seen.add(key)
             paragraphs.append(text)
         if sum(len(item) for item in paragraphs) > 9000:
+            extraction_truncated = True
             break
 
     body = "\n\n".join(paragraphs)
     if len(body) < 160 and ld.get("body"):
+        extraction_truncated = len(ld["body"]) > 9000
         body = ld["body"][:9000]
 
     if body:
@@ -371,7 +389,9 @@ def extract_article_from_html(html: str, url: str) -> dict[str, Any]:
     elif description and description.lower() != title.lower():
         parts.append(description)
 
-    analysis_text = "\n\n".join(parts).strip()[:10000]
+    combined_text = "\n\n".join(parts).strip()
+    extraction_truncated = extraction_truncated or len(combined_text) > 10000
+    analysis_text = combined_text[:10000]
     if len(analysis_text) < 15:
         raise ArticleFetchError(
             "Could not extract readable article text from this link. "
@@ -395,11 +415,12 @@ def extract_article_from_html(html: str, url: str) -> dict[str, Any]:
         "analysis_text": analysis_text,
         "word_count": word_count,
         "extraction_quality": extraction_quality,
+        "extraction_truncated": extraction_truncated,
     }
 
 
 def fetch_article_from_url(raw_url: str) -> dict[str, Any]:
-    current_url = validate_public_url(raw_url, resolve_dns=True)
+    current_url = validate_public_url(raw_url, resolve_dns=False)
     headers = {
         "User-Agent": USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -407,40 +428,57 @@ def fetch_article_from_url(raw_url: str) -> dict[str, Any]:
     }
 
     try:
-        with httpx.Client(timeout=FETCH_TIMEOUT_SECONDS, follow_redirects=False, headers=headers) as client:
-            response = None
-            for _ in range(MAX_REDIRECTS + 1):
-                with client.stream("GET", current_url) as resp:
-                    if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
-                        next_url = urljoin(current_url, resp.headers["location"])
-                        current_url = validate_public_url(next_url, resolve_dns=True)
-                        continue
-                    if resp.status_code >= 400:
-                        raise ArticleFetchError(
-                            f"The publisher returned HTTP {resp.status_code}. "
-                            "Some news sites block automated fetching — you can still copy and paste the text directly.",
-                            502,
-                        )
-                    content_type = (resp.headers.get("content-type") or "").lower()
-                    if content_type and not any(t in content_type for t in ("text/html", "application/xhtml", "text/plain", "xml")):
-                        raise ArticleFetchError(
-                            "This link does not point to a readable news webpage (unsupported content type).",
-                            422,
-                        )
+        response = None
+        deadline = time.monotonic() + FETCH_TIMEOUT_SECONDS
+        for _ in range(MAX_REDIRECTS + 1):
+            url = httpx.URL(current_url)
+            ip = _resolve_public_ips(url)[0]
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ArticleFetchError("Timed out waiting for the news website to respond.", 504)
+            # Connect to the validated address while preserving the original HTTP host
+            # and TLS certificate identity. A new connection is used for every redirect.
+            with (
+                httpx.Client(timeout=remaining, follow_redirects=False, headers=headers, trust_env=False) as client,
+                client.stream(
+                    "GET",
+                    url.copy_with(host=ip),
+                    headers={"Host": url.netloc.decode("ascii")},
+                    extensions={"sni_hostname": url.raw_host.decode("ascii")},
+                ) as resp,
+            ):
+                if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
+                    next_url = urljoin(current_url, resp.headers["location"])
+                    current_url = validate_public_url(next_url, resolve_dns=False)
+                    continue
+                if resp.status_code >= 400:
+                    raise ArticleFetchError(
+                        f"The publisher returned HTTP {resp.status_code}. "
+                        "Some news sites block automated fetching — you can still copy and paste the text directly.",
+                        502,
+                    )
+                content_type = (resp.headers.get("content-type") or "").lower()
+                if content_type and not any(t in content_type for t in ("text/html", "application/xhtml", "text/plain", "xml")):
+                    raise ArticleFetchError(
+                        "This link does not point to a readable news webpage (unsupported content type).",
+                        422,
+                    )
 
-                    chunks: list[bytes] = []
-                    total = 0
-                    for chunk in resp.iter_bytes(chunk_size=16384):
-                        total += len(chunk)
-                        if total > MAX_RESPONSE_BYTES:
-                            break
-                        chunks.append(chunk)
-                    encoding = resp.encoding or "utf-8"
-                    html = b"".join(chunks).decode(encoding, errors="replace")
-                    response = html
-                    break
-            if response is None:
-                raise ArticleFetchError("Too many redirects while loading that article link.", 502)
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in resp.iter_bytes(chunk_size=16384):
+                    if time.monotonic() >= deadline:
+                        raise ArticleFetchError("Timed out downloading the news webpage.", 504)
+                    total += len(chunk)
+                    if total > MAX_RESPONSE_BYTES:
+                        raise ArticleFetchError("The news webpage exceeds the download size limit. Try pasting the article text.", 422)
+                    chunks.append(chunk)
+                encoding = resp.encoding or "utf-8"
+                html = b"".join(chunks).decode(encoding, errors="replace")
+                response = html
+                break
+        if response is None:
+            raise ArticleFetchError("Too many redirects while loading that article link.", 502)
     except ArticleFetchError:
         raise
     except httpx.TimeoutException as exc:
@@ -496,10 +534,20 @@ def _extract_feed_image(item: ET.Element, raw_desc: str, base_link: str) -> str:
 
 def _fetch_single_rss(source_name: str, feed_url: str, category: str) -> list[dict[str, Any]]:
     headers = {"User-Agent": USER_AGENT, "Accept": "application/rss+xml, application/xml, text/xml, */*"}
-    with httpx.Client(timeout=6.0, follow_redirects=True, headers=headers) as client:
-        resp = client.get(feed_url)
+    deadline = time.monotonic() + 10.0
+    with (
+        httpx.Client(timeout=6.0, follow_redirects=True, headers=headers) as client,
+        client.stream("GET", feed_url) as resp,
+    ):
         resp.raise_for_status()
-        xml_bytes = resp.content[:1_500_000]
+        buffer = bytearray()
+        for chunk in resp.iter_bytes(chunk_size=16384):
+            if time.monotonic() >= deadline:
+                raise ValueError("RSS download timed out")
+            if len(buffer) + len(chunk) > 1_500_000:
+                raise ValueError("RSS response exceeds size limit")
+            buffer.extend(chunk)
+        xml_bytes = bytes(buffer)
 
     root = ET.fromstring(xml_bytes)
     items: list[dict[str, Any]] = []
@@ -563,7 +611,8 @@ def fetch_news_feed(category: str = "top", query: str = "", force_refresh: bool 
 
     now = time.monotonic()
     cached = _FEED_CACHE.get(cat)
-    if not force_refresh and cached and (now - cached[0]) < FEED_CACHE_TTL_SECONDS:
+    cache_hit = bool(not force_refresh and cached and (now - cached[0]) < FEED_CACHE_TTL_SECONDS)
+    if cache_hit:
         base_payload = cached[1]
     else:
         feeds = RSS_FEEDS[cat]
@@ -632,6 +681,7 @@ def fetch_news_feed(category: str = "top", query: str = "", force_refresh: bool 
 
     return {
         **base_payload,
+        "cached": cache_hit,
         "query": query.strip(),
         "total": len(items),
         "items": items,
