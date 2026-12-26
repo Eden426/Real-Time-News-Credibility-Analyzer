@@ -1,0 +1,1 @@
+"""Signal Check prediction service."""
